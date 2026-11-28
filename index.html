@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StopWatch 転送</title>
+<style>
+  body { font-family: sans-serif; max-width: 480px; margin: 0 auto; padding: 16px; }
+  button, input { font-size: 16px; width: 100%; box-sizing: border-box; padding: 12px; margin: 6px 0; }
+  canvas { width: 100%; max-width: 300px; display: block; margin: 8px auto; border-radius: 50%; background: #000; }
+  #msg { font-weight: bold; }
+</style>
+</head>
+<body>
+<h2>StopWatch 転送</h2>
+<p id="msg">本体のBluetoothをオンにしてから接続してください。</p>
+<button id="connect">接続（時刻も合わせます）</button>
+
+<h3>画像</h3>
+<input type="file" id="file" accept="image/*">
+<canvas id="cv" width="466" height="466"></canvas>
+<button id="send">画像を送る</button>
+
+<h3>Wi-Fi（2.4GHzのみ）</h3>
+<input id="ssid" placeholder="SSID" autocapitalize="off">
+<input id="pass" type="password" placeholder="パスワード">
+<button id="wifi">本体に登録する</button>
+
+<script>
+const SERVICE = '7a1e0001-5c2b-4f7e-9d3a-1b2c3d4e5f60';
+const WRITE = '7a1e0002-5c2b-4f7e-9d3a-1b2c3d4e5f60';
+const STATUS = '7a1e0003-5c2b-4f7e-9d3a-1b2c3d4e5f60';
+const $ = id => document.getElementById(id);
+const cv = $('cv');
+let writeChar, statusChar, hasImage = false, busy = false;
+
+const say = s => $('msg').textContent = s;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function packet(type, bytes = new Uint8Array(0)) {
+  const p = new Uint8Array(bytes.length + 1);
+  p[0] = type.charCodeAt(0);
+  p.set(bytes, 1);
+  return p;
+}
+const send = (type, bytes) => writeChar.writeValueWithResponse(packet(type, bytes));
+
+async function run(task) {
+  if (busy) return;
+  busy = true;
+  try { await task(); }
+  catch (e) { say('エラー: ' + e.message); }
+  busy = false;
+}
+
+function needConnection() {
+  if (!writeChar) throw new Error('先に接続してください');
+}
+
+$('connect').onclick = () => run(async () => {
+  if (!navigator.bluetooth) throw new Error('AndroidのChromeで、httpsのページとして開いてください');
+  const device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
+  device.addEventListener('gattserverdisconnected', () => { writeChar = null; say('切断されました'); });
+  const server = await device.gatt.connect();
+  const service = await server.getPrimaryService(SERVICE);
+  writeChar = await service.getCharacteristic(WRITE);
+  statusChar = await service.getCharacteristic(STATUS);
+  const d = new Date();
+  const now = [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getDay()].join(',');
+  await send('T', new TextEncoder().encode(now));
+  say('接続しました');
+});
+
+$('file').onchange = () => run(async () => {
+  const file = $('file').files[0];
+  if (!file) return;
+  const img = await createImageBitmap(file);
+  const side = Math.min(img.width, img.height);
+  // 中央を正方形に切り抜いて 466x466 にする
+  cv.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 466, 466);
+  hasImage = true;
+  say('「画像を送る」を押してください');
+});
+
+$('send').onclick = () => run(async () => {
+  needConnection();
+  if (!hasImage) throw new Error('画像を選んでください');
+  const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.8));
+  const data = new Uint8Array(await blob.arrayBuffer());
+  const size = new Uint8Array(4);
+  new DataView(size.buffer).setUint32(0, data.length, true);
+  await send('S', size);
+  const CHUNK = 180;
+  for (let i = 0; i < data.length; i += CHUNK) {
+    await send('D', data.subarray(i, i + CHUNK));
+    say('送信中 ' + Math.round(Math.min(i + CHUNK, data.length) / data.length * 100) + '%');
+  }
+  await send('E');
+  for (let i = 0; i < 20; i++) {
+    await sleep(300);
+    const s = new TextDecoder().decode(await statusChar.readValue());
+    if (s === 'OK') return say('保存しました');
+    if (s === 'NG') throw new Error('保存に失敗しました（上限20枚、空き容量を確認）');
+  }
+  throw new Error('本体から応答がありません');
+});
+
+$('wifi').onclick = () => run(async () => {
+  needConnection();
+  const s = $('ssid').value, p = $('pass').value;
+  if (!s) throw new Error('SSIDを入力してください');
+  const bytes = new TextEncoder().encode(s + '\n' + p);
+  if (bytes.length > 127) throw new Error('SSIDとパスワードが長すぎます');
+  await send('W', bytes);
+  $('pass').value = '';
+  say('送りました。本体のWi-Fi画面で接続を確認してください');
+});
+</script>
+</body>
+</html>
