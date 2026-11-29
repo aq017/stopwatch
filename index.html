@@ -16,13 +16,14 @@
 <p id="msg">本体のBluetoothをオンにしてから接続してください。</p>
 <button id="connect">接続（時刻も合わせます）</button>
 
-<h3>画像</h3>
-<input type="file" id="file" accept="image/*">
+<h3>画像・GIF・動画</h3>
+<p>GIFと動画は先頭の6秒を使います（音は出ません）。送信には数分かかることがあります。</p>
+<input type="file" id="file" accept="image/*,video/*">
 <canvas id="cv" width="466" height="466"></canvas>
 <p>1本指で移動、2本指で拡大・縮小。丸の中が本体に表示されます。</p>
 <label>拡大率 <span id="pct">100%</span><input type="range" id="zoom" min="30" max="500" value="100"></label>
 <button id="reset">位置と大きさを元に戻す</button>
-<button id="send">画像を送る</button>
+<button id="send">本体へ送る</button>
 
 <h3>Wi-Fi（2.4GHzのみ）</h3>
 <input id="ssid" placeholder="SSID" autocapitalize="off">
@@ -137,34 +138,147 @@ cv.onpointerup = cv.onpointercancel = e => pointers.delete(e.pointerId);
 $('zoom').oninput = e => { setZoom(e.target.value / 100); render(); };
 $('reset').onclick = reset;
 
+const FPS = 8, SECONDS = 6, MAX_BYTES = 800 * 1024;
+let frames = null;  // GIF・動画のコマ (静止画は null)
+
+// 大きすぎる画像は縮めて保持する
+function shrink(source, w, h) {
+  const k = Math.min(1, 700 / Math.max(w, h));
+  return createImageBitmap(source, { resizeWidth: Math.round(w * k), resizeHeight: Math.round(h * k) });
+}
+
+async function gifFrames(file) {
+  if (!window.ImageDecoder) throw new Error('このブラウザはGIFの変換に対応していません。Chromeを更新してください');
+  const decoder = new ImageDecoder({ data: await file.arrayBuffer(), type: 'image/gif' });
+  await decoder.tracks.ready;
+  await decoder.completed;
+  const total = decoder.tracks.selectedTrack.frameCount;
+  const list = [];
+  let start = 0, nextAt = 0;  // 秒
+  for (let i = 0; i < total && list.length < FPS * SECONDS; i++) {
+    const { image } = await decoder.decode({ frameIndex: i });
+    const end = start + (image.duration || 100000) / 1e6;
+    // 表示時間に合わせて、一定間隔でコマを取り出す
+    if (nextAt < end - 1e-6) {
+      const bitmap = await shrink(image, image.displayWidth, image.displayHeight);
+      while (nextAt < end - 1e-6 && list.length < FPS * SECONDS) {
+        list.push(bitmap);
+        nextAt += 1 / FPS;
+      }
+    }
+    start = end;
+    image.close();
+  }
+  return list;
+}
+
+function waitFor(target, name) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('動画を読み込めません。MP4で試してください')), 10000);
+    target.addEventListener(name, () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+}
+
+async function videoFrames(file) {
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  const url = URL.createObjectURL(file);
+  try {
+    const loaded = waitFor(video, 'loadeddata');
+    video.src = url;
+    await loaded;
+    const length = Number.isFinite(video.duration) ? Math.min(video.duration, SECONDS) : SECONDS;
+    const count = Math.max(1, Math.floor(length * FPS));
+    const list = [];
+    for (let i = 0; i < count; i++) {
+      const seeked = waitFor(video, 'seeked');
+      video.currentTime = i / FPS + 0.001;
+      await seeked;
+      list.push(await shrink(video, video.videoWidth, video.videoHeight));
+      say('動画を読み込み中 ' + Math.round((i + 1) / count * 100) + '%');
+    }
+    return list;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 $('file').onchange = () => run(async () => {
   const file = $('file').files[0];
   if (!file) return;
-  img = await createImageBitmap(file);
+  hasImage = false;
+  frames = null;
+  say('読み込み中...');
+  if (file.type.startsWith('video/')) frames = await videoFrames(file);
+  else if (file.type === 'image/gif') frames = await gifFrames(file);
+  if (frames && !frames.length) throw new Error('コマを取り出せませんでした');
+  img = frames ? frames[0] : await createImageBitmap(file);
   hasImage = true;
   reset();
-  say('位置と大きさを調整して「画像を送る」を押してください');
+  say('位置と大きさを調整して「本体へ送る」を押してください');
 });
+
+const toJpeg = async (canvas, quality) => {
+  const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', quality));
+  return new Uint8Array(await blob.arrayBuffer());
+};
+
+// "ANI1", コマ数(2), 間隔ms(2), [長さ(4), JPEG]...
+async function buildAnimation() {
+  const small = document.createElement('canvas');
+  small.width = small.height = 233;
+  for (const quality of [0.6, 0.45, 0.3]) {
+    const parts = [];
+    let size = 8;
+    for (const frame of frames) {
+      img = frame;
+      render();
+      small.getContext('2d').drawImage(cv, 0, 0, 233, 233);
+      const jpeg = await toJpeg(small, quality);
+      parts.push(jpeg);
+      size += 4 + jpeg.length;
+    }
+    img = frames[0];
+    render();
+    if (size > MAX_BYTES) continue;
+    const out = new Uint8Array(size);
+    const view = new DataView(out.buffer);
+    out.set([65, 78, 73, 49]);  // "ANI1"
+    view.setUint16(4, parts.length, true);
+    view.setUint16(6, 1000 / FPS, true);
+    let p = 8;
+    for (const jpeg of parts) {
+      view.setUint32(p, jpeg.length, true);
+      out.set(jpeg, p + 4);
+      p += 4 + jpeg.length;
+    }
+    return out;
+  }
+  throw new Error('データが大きすぎます。短い動画を選んでください');
+}
 
 $('send').onclick = () => run(async () => {
   needConnection();
-  if (!hasImage) throw new Error('画像を選んでください');
-  const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.8));
-  const data = new Uint8Array(await blob.arrayBuffer());
+  if (!hasImage) throw new Error('画像か動画を選んでください');
+  say('変換中...');
+  const data = frames ? await buildAnimation() : await toJpeg(cv, 0.8);
   const size = new Uint8Array(4);
   new DataView(size.buffer).setUint32(0, data.length, true);
   await send('S', size);
   const CHUNK = 180;
   for (let i = 0; i < data.length; i += CHUNK) {
     await send('D', data.subarray(i, i + CHUNK));
-    say('送信中 ' + Math.round(Math.min(i + CHUNK, data.length) / data.length * 100) + '%');
+    say('送信中 ' + Math.round(Math.min(i + CHUNK, data.length) / data.length * 100) + '%（' +
+        Math.round(data.length / 1024) + 'KB）');
   }
   await send('E');
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 100; i++) {
     await sleep(300);
     const s = new TextDecoder().decode(await statusChar.readValue());
     if (s === 'OK') return say('保存しました');
-    if (s === 'NG') throw new Error('保存に失敗しました（上限20枚、空き容量を確認）');
+    if (s === 'NG') throw new Error('保存に失敗しました（上限20件、空き容量を確認）');
   }
   throw new Error('本体から応答がありません');
 });
