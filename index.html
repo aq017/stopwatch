@@ -30,6 +30,14 @@
 <input id="pass" type="password" placeholder="パスワード">
 <button id="wifi">本体に登録する</button>
 
+<h3>天気の場所</h3>
+<p>初期値は愛知県（名古屋市）です。本体のWi-Fi接続時に24時間分の天気を取得します。</p>
+<input id="lat" inputmode="decimal" placeholder="緯度（例 35.18）">
+<input id="lon" inputmode="decimal" placeholder="経度（例 136.91）">
+<button id="here">スマホの現在地を入力する</button>
+<button id="loc">場所を本体に送る</button>
+<p><a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a></p>
+
 <script>
 const SERVICE = '7a1e0001-5c2b-4f7e-9d3a-1b2c3d4e5f60';
 const WRITE = '7a1e0002-5c2b-4f7e-9d3a-1b2c3d4e5f60';
@@ -292,6 +300,26 @@ $('wifi').onclick = () => run(async () => {
   await send('W', bytes);
   $('pass').value = '';
   say('送りました。本体のWi-Fi画面で接続を確認してください');
+});
+
+// 位置は小数2桁（約1km）に丸めて、本体にだけ送る
+$('here').onclick = () => run(async () => {
+  say('現在地を取得中...');
+  const pos = await new Promise((resolve, reject) =>
+    navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 15000 }));
+  $('lat').value = pos.coords.latitude.toFixed(2);
+  $('lon').value = pos.coords.longitude.toFixed(2);
+  say('「場所を本体に送る」を押してください');
+});
+
+$('loc').onclick = () => run(async () => {
+  needConnection();
+  const la = Number($('lat').value), lo = Number($('lon').value);
+  if (!$('lat').value || !$('lon').value || !(Math.abs(la) <= 90) || !(Math.abs(lo) <= 180)) {
+    throw new Error('緯度と経度を正しく入力してください');
+  }
+  await send('L', new TextEncoder().encode(la.toFixed(2) + ',' + lo.toFixed(2)));
+  say('場所を送りました');
 });
 </script>
 </body>
