@@ -6,7 +6,9 @@
 <title>StopWatch 転送</title>
 <style>
   body { font-family: sans-serif; max-width: 480px; margin: 0 auto; padding: 16px; }
-  button, input { font-size: 16px; width: 100%; box-sizing: border-box; padding: 12px; margin: 6px 0; }
+  .row { display: flex; gap: 6px; }
+  .row input[type=date] { width: 45%; }
+  button, input, textarea { font-size: 16px; width: 100%; box-sizing: border-box; padding: 12px; margin: 6px 0; }
   canvas { width: 100%; max-width: 300px; display: block; margin: 8px auto; border-radius: 50%; background: #000; touch-action: none; cursor: move; }
   #msg { font-weight: bold; }
 </style>
@@ -24,6 +26,16 @@
 <label>拡大率 <span id="pct">100%</span><input type="range" id="zoom" min="30" max="500" value="100"></label>
 <button id="reset">位置と大きさを元に戻す</button>
 <button id="send">本体へ送る</button>
+
+<h3>カウントダウン（5件まで）</h3>
+<p>名前は12文字まで。名前と日付の両方がある行だけ送ります。送ると本体の内容は置き換わります。</p>
+<div id="cdRows"></div>
+<button id="cdSend">カウントダウンを送る</button>
+
+<h3>チェックリスト（12件まで）</h3>
+<p>1行に1項目、12文字まで。絵文字は本体で表示できません。同じ名前の項目はチェックが残ります。</p>
+<textarea id="todo" rows="8" placeholder="財布&#10;鍵&#10;充電器"></textarea>
+<button id="todoSend">チェックリストを送る</button>
 
 <h3>Wi-Fi（2.4GHzのみ）</h3>
 <input id="ssid" placeholder="SSID" autocapitalize="off">
@@ -320,6 +332,63 @@ $('loc').onclick = () => run(async () => {
   }
   await send('L', new TextEncoder().encode(la.toFixed(2) + ',' + lo.toFixed(2)));
   say('場所を送りました');
+});
+// ---- カウントダウンとチェックリスト ----
+// 入力内容はこのスマホのブラウザにだけ保存する
+const store = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+const load = k => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
+const chars = (s, n) => [...s.trim()].slice(0, n).join('');
+
+for (let i = 0; i < 5; i++) {
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.innerHTML = '<input class="cdName" placeholder="予定の名前" maxlength="24"><input class="cdDate" type="date">';
+  $('cdRows').appendChild(row);
+}
+const names = [...document.querySelectorAll('.cdName')], dates = [...document.querySelectorAll('.cdDate')];
+let saved = [];
+try { saved = JSON.parse(load('countdown')) || []; } catch (e) {}
+names.forEach((el, i) => {
+  el.value = saved[i]?.[0] || '';
+  dates[i].value = saved[i]?.[1] || '';
+  el.oninput = dates[i].oninput = () => store('countdown', JSON.stringify(names.map((n, k) => [n.value, dates[k].value])));
+});
+$('todo').value = load('todo');
+$('todo').oninput = () => store('todo', $('todo').value);
+
+// 1項目ずつ [番号][件数][内容] で送る。0件なら本体の内容を消す
+async function sendList(type, items) {
+  if (!items.length) return send(type, new Uint8Array([0, 0]));
+  for (let i = 0; i < items.length; i++) {
+    const body = new TextEncoder().encode(items[i]);
+    const bytes = new Uint8Array(body.length + 2);
+    bytes.set([i, items.length]);
+    bytes.set(body, 2);
+    await send(type, bytes);
+  }
+}
+
+$('cdSend').onclick = () => run(async () => {
+  needConnection();
+  const items = [];
+  names.forEach((el, i) => {
+    const name = chars(el.value, 12), date = dates[i].value;
+    if (!name && !date) return;
+    if (!name || !date) throw new Error((i + 1) + '行目の名前か日付が空です');
+    items.push(date + ' ' + name);
+  });
+  if (!items.length && !confirm('本体のカウントダウンをすべて消しますか？')) return;
+  await sendList('C', items);
+  say('カウントダウンを送りました（' + items.length + '件）');
+});
+
+$('todoSend').onclick = () => run(async () => {
+  needConnection();
+  const lines = $('todo').value.split('\n').map(s => chars(s, 12)).filter(s => s);
+  if (lines.length > 12) throw new Error('チェックリストは12件までです');
+  if (!lines.length && !confirm('本体のチェックリストをすべて消しますか？')) return;
+  await sendList('K', lines);
+  say('チェックリストを送りました（' + lines.length + '件）');
 });
 </script>
 </body>
