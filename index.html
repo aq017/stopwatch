@@ -37,10 +37,13 @@
 <textarea id="todo" rows="8" placeholder="財布&#10;鍵&#10;充電器"></textarea>
 <button id="todoSend">チェックリストを送る</button>
 
-<h3>Wi-Fi（2.4GHzのみ）</h3>
+<h3>Wi-Fi（2.4GHzのみ・3つまで保存）</h3>
+<p>つながらない場合は、保存した順に自動で切り替えます。</p>
+<select id="slot" style="font-size:16px;width:100%;padding:12px"><option value="0">枠1</option><option value="1">枠2</option><option value="2">枠3</option></select>
 <input id="ssid" placeholder="SSID" autocapitalize="off">
 <input id="pass" type="password" placeholder="パスワード">
-<button id="wifi">本体に登録する</button>
+<button id="wifi">この枠に登録する</button>
+<button id="wifiDel">この枠を削除する</button>
 
 <h3>天気の場所</h3>
 <p>初期値は愛知県（名古屋市）です。本体のWi-Fi接続時に24時間分の天気を取得します。</p>
@@ -307,11 +310,17 @@ $('wifi').onclick = () => run(async () => {
   needConnection();
   const s = $('ssid').value, p = $('pass').value;
   if (!s) throw new Error('SSIDを入力してください');
-  const bytes = new TextEncoder().encode(s + '\n' + p);
-  if (bytes.length > 127) throw new Error('SSIDとパスワードが長すぎます');
-  await send('W', bytes);
+  const bytes = new TextEncoder().encode($('slot').value + s + '\n' + p);
+  if (bytes.length > 126) throw new Error('SSIDとパスワードが長すぎます');
+  await send('X', bytes);
   $('pass').value = '';
-  say('送りました。本体のWi-Fi画面で接続を確認してください');
+  say('枠' + (Number($('slot').value) + 1) + 'に送りました。本体のWi-Fi画面で確認してください');
+});
+
+$('wifiDel').onclick = () => run(async () => {
+  needConnection();
+  await send('X', new TextEncoder().encode($('slot').value + '\n'));
+  say('枠' + (Number($('slot').value) + 1) + 'を削除しました');
 });
 
 // 位置は小数2桁（約1km）に丸めて、本体にだけ送る
